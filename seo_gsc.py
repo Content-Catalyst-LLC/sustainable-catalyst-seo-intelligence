@@ -25,7 +25,8 @@ from pathlib import Path
 import stat
 import sys
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+from seo_siteone import property_origin, url_key
 import urllib.request
 
 from seo_evidence import EvidenceHistory, utc_timestamp
@@ -144,6 +145,13 @@ def rs256_signer(account):
 
 def collect(client, scope, start_date, end_date, inspect_urls=(), pulled_at=None):
     """Pull read-only evidence into an evidence history. Returns (history_dict, receipt)."""
+    scope = property_origin(scope)
+    if client.property not in (scope, "sc-domain:" + urlsplit(scope).hostname):
+        raise Refused("Evidence origin must match the pinned property")
+    urls = list(dict.fromkeys(inspect_urls))
+    if len(urls) > MAX_INSPECTIONS or any(
+            not url_key(url, scope) or not url.startswith(scope) or "#" in url for url in urls):
+        raise Refused("Invalid inspection batch or URL outside the evidence origin")
     pulled_at = utc_timestamp(pulled_at)
     evidence = EvidenceHistory(scope, pulled_at)
     rows, aggregation = client.search_analytics(start_date, end_date)
@@ -164,17 +172,19 @@ def collect(client, scope, start_date, end_date, inspect_urls=(), pulled_at=None
                             "clicks": facts["clicks"], "impressions": facts["impressions"], "ctr": facts["ctr"],
                             "position": facts["position"]})
     inspected = []
-    for i, url in enumerate(list(inspect_urls)[:MAX_INSPECTIONS]):
+    for url in urls:
         result = (client.inspect(url).get("inspectionResult") or {}).get("indexStatusResult") or {}
         inspected.append({"url": url, "result": result})
-        evidence.add("gsc_api", "inspection:" + digest, i, url, {
+    idigest = hashlib.sha256(json.dumps(inspected, sort_keys=True).encode()).hexdigest()
+    for i, item in enumerate(inspected):
+        url, result = item["url"], item["result"]
+        evidence.add("gsc_api", idigest, i, url, {
             "coverage_state": result.get("coverageState"), "verdict": result.get("verdict"),
             "indexing_state": result.get("indexingState"), "google_canonical": result.get("googleCanonical"),
             "user_canonical": result.get("userCanonical"), "last_crawl_time_raw": result.get("lastCrawlTime"),
             "robots_txt_state": result.get("robotsTxtState"), "page_fetch_state": result.get("pageFetchState")},
             pulled_at)
     if inspected:
-        idigest = hashlib.sha256(json.dumps(inspected, sort_keys=True).encode()).hexdigest()
         evidence.artifacts[("gsc_api", idigest)] = {"source_kind": "gsc_api", "source_file": "urlInspection.index.inspect",
                                                     "source_sha256": idigest, "imported_at_utc": pulled_at,
                                                     "property": client.property, "connector": CONNECTOR_VERSION}
@@ -197,6 +207,10 @@ def main(argv=None):
     cli.add_argument("--authorized-by", required=True,
                      help="Reference to the owner authorization for this pull (recorded in the receipt)")
     args = cli.parse_args(argv)
+    if not 0 <= args.max_inspections <= MAX_INSPECTIONS:
+        cli.error("Inspection limit outside permitted range")
+    if args.output.exists():
+        raise FileExistsError(args.output)
     key_file = os.environ.get(KEY_ENV)
     if not key_file:
         print(f"{KEY_ENV} is not set; no credential, nothing requested.", file=sys.stderr)
@@ -206,9 +220,8 @@ def main(argv=None):
     history, receipt = collect(client, args.scope, args.start_date, args.end_date,
                                urls[:min(args.max_inspections, MAX_INSPECTIONS)])
     receipt["authorized_by"] = args.authorized_by
-    if args.output.exists():
-        raise FileExistsError(args.output)
-    args.output.write_text(json.dumps({"evidence_history": history, "receipt": receipt}, indent=2, sort_keys=True))
+    with args.output.open("x", encoding="utf-8") as out:
+        json.dump({"evidence_history": history, "receipt": receipt}, out, indent=2, sort_keys=True)
     print(json.dumps(receipt))
     return 0
 

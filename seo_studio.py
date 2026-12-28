@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from seo_evidence import EvidenceHistory, source_bytes
+from seo_recovery import import_sample, import_inspections, recovery_rows
 from seo_publications import analyze_publications, compare_publication_discovery
 from seo_siteone import csv_safe, parse_report, property_origin, url_key
 
@@ -146,11 +147,21 @@ def source_type(sheets: dict) -> str:
         return "coverage"
     issue = " ".join(str(r.get("Value") or "") for r in sheets.get("Metadata", [])
                      if str(r.get("Property") or "").lower() == "issue").lower()
+    issue = issue.replace("–", "-").replace("—", "-").strip()
     if "crawled - currently not indexed" in issue:
         return "unindexed"
     if "forbidden" in issue or "(403)" in issue:
         return "403"
-    if sheets.get("Table") and "URL" in sheets["Table"][0]:
+    if "server error" in issue or "5xx" in issue:
+        return "5xx"
+    if issue == "redirect error":
+        return "redirect_error"
+    if "404" in issue:
+        return "404"
+    if issue and issue not in ("indexed", "indexed pages"):
+        return "other_exclusion"
+    if (sheets.get("Table") and "URL" in sheets["Table"][0]
+            and sheets.get("Chart") and "Affected pages" in sheets["Chart"][0]):
         return "indexed"
     return ""
 
@@ -171,6 +182,12 @@ def action_for(row: dict) -> tuple[str, str]:
         if t in ("Article / page", "Knowledge Base", "Research Hub"):
             return "P2", "Inspect indexed status; compare matched editorial peers and evidence"
         return "Review", "Decide whether archive or nested URL merits indexing"
+    if status in ("Historical 5xx", "Historical redirect error"):
+        return "P1", "Review server logs or redirect chain against the recorded crawl date"
+    if status == "Historical 404":
+        return "P2", "Check inbound links and retirement intent"
+    if status == "Other exclusion":
+        return "Review", "Check the original exclusion reason before taking action"
     if status == "Historical 403":
         return "P3", "Recheck Google validation status; HTTP evidence is not Googlebot proof"
     return "Monitor", "No automated remediation recommended"
@@ -235,13 +252,14 @@ def read_sources(folder: Path, http_tsv: Path | None, evidence=None) -> dict:
         if row is None:
             by_url[url] = {"url": url, "indexing_status": status, "last_crawl": crawl,
                            "http_status": "", "final_url": "", "redirect_count": ""}
-        elif status in ("Indexed", "Crawled – currently not indexed") and row["indexing_status"] != status:
-            if row["indexing_status"] in ("Indexed", "Crawled – currently not indexed"):
-                row["indexing_status"] = "Conflicting exports"
+        elif status != "HTTP audit only" and row["indexing_status"] != status:
+            row["indexing_status"] = "Conflicting exports"
         elif not row["last_crawl"]:
             row["last_crawl"] = crawl
     for kind, label in (("indexed", "Indexed"), ("unindexed", "Crawled – currently not indexed"),
-                        ("403", "Historical 403")):
+                        ("403", "Historical 403"), ("5xx", "Historical 5xx"),
+                        ("404", "Historical 404"), ("redirect_error", "Historical redirect error"),
+                        ("other_exclusion", "Other exclusion")):
         if kind not in sources:
             continue
         for item in sources[kind][1].get("Table", []):
@@ -390,7 +408,13 @@ const metric=(name,val)=>{const x=el("div");x.className="card";const y=el("div",
 metric("Indexed (reported)",d.coverage.indexed_reported);
 metric("Crawled, not indexed (reported)",d.coverage.crawled_not_indexed_reported);
 metric("Unindexed examples imported",d.coverage.unindexed_examples);
-metric("Current HTTP 403 in supplied audit",d.http_audit.status_counts["403"]||0);
+const sample=d.evidence_history?.validation_sample;
+if(sample){
+metric("Pending examples observed",sample.pending.observed);
+metric("Pending URLs outside sample",sample.pending.unseen);
+metric("Failed examples observed",sample.failed.observed);
+}
+metric("Recorded HTTP 403 in supplied audit",d.http_audit.status_counts["403"]||0);
 const history=document.getElementById("history");
 if(d.history.length){
 const table=el("table"), header=el("tr");
@@ -496,6 +520,12 @@ def save_report(report: dict, output: Path) -> None:
     write_csv(output / "seo-url-inventory.csv", report["inventory"],
               ["priority", "url", "indexing_status", "type", "last_crawl",
                "http_status", "redirect_count", "final_url", "action"])
+    if "evidence_history" in report:
+        recovery = recovery_rows(report["evidence_history"])
+        write_csv(output / "seo-recovery.csv", recovery,
+                  ["url", "state", "sitemap", "inspection", "action", "observations"])
+        (output / "seo-inspect.txt").write_text("".join(
+            row["url"] + "\n" for row in recovery if row["inspect"]), encoding="utf-8")
     counts = defaultdict(list)
     for record in report["inventory"]:
         if record["priority"] != "Monitor":
@@ -514,6 +544,8 @@ def main(argv=None) -> int:
     cli.add_argument("--input-dir", required=True, type=Path, help="Directory containing original Google .xlsx exports")
     cli.add_argument("--output-dir", required=True, type=Path, help="Local private output directory")
     cli.add_argument("--http-tsv", type=Path, default=None, help="Optional legacy SC-SEO-01-403 HTTP audit TSV")
+    cli.add_argument("--validation-sample", type=Path, help="Private crawled-not-indexed validation JSON")
+    cli.add_argument("--inspection-history", type=Path, help="Private seo_gsc.py result")
     cli.add_argument("--siteone-json", type=Path, action="append", default=[])
     cli.add_argument("--sitemap-xml", type=Path, action="append", default=[])
     cli.add_argument("--html-response", nargs=2, metavar=("URL", "FILE"), action="append", default=[],
@@ -532,6 +564,10 @@ def main(argv=None) -> int:
         scope = property_origin(args.property)
         evidence = EvidenceHistory(scope, args.imported_at)
         report = read_sources(folder, args.http_tsv, evidence)
+        if args.validation_sample:
+            import_sample(evidence, args.validation_sample)
+        if args.inspection_history:
+            import_inspections(evidence, args.inspection_history)
         for path in args.siteone_json:
             evidence.siteone(parse_report(path, args.property, evidence.imported_at))
         for path in args.sitemap_xml:
@@ -546,9 +582,42 @@ def main(argv=None) -> int:
         cli.error(str(exc))
     if not report["sources"] and not evidence.artifacts:
         cli.error("No supported source exports found")
+    if args.validation_sample:
+        report["sources"]["validation"] = args.validation_sample.name
+        existing = {row["url"]: row for row in report["inventory"]}
+        for obs in evidence.records.values():
+            if not (obs["facts"].get("validation_sample") or obs["facts"].get("issue_example")):
+                continue
+            url = obs["comparison_key"]
+            row = existing.setdefault(url, {"url": url, "type": page_type(url), "last_crawl": "",
+                                            "http_status": "", "redirect_count": "", "final_url": ""})
+            label = {"unindexed": "Crawled – currently not indexed", "403": "Historical 403",
+                     "5xx": "Historical 5xx", "redirect_error": "Historical redirect error",
+                     "404": "Historical 404"}[obs["facts"]["export_classification"]]
+            if row.get("indexing_status") not in (None, "HTTP audit only", label):
+                label = "Conflicting exports"
+            row["indexing_status"] = label
+            row["priority"], row["action"] = action_for(row)
+        report["inventory"] = list(existing.values())
+        report["coverage"]["unindexed_examples"] = sum(
+            row["indexing_status"] == "Crawled – currently not indexed" for row in existing.values())
+        report["coverage"]["indexed_export_count"] = sum(
+            row["indexing_status"] == "Indexed" for row in existing.values())
+        report["types"]["unindexed_examples"] = dict(Counter(
+            row["type"] for row in existing.values() if row["indexing_status"] == "Crawled – currently not indexed"))
+        report["types"]["indexed"] = dict(Counter(
+            row["type"] for row in existing.values() if row["indexing_status"] == "Indexed"))
     report["generated_at"] = evidence.imported_at
     report["property"] = scope
     report["evidence_history"] = evidence.build()
+    for row in recovery_rows(report["evidence_history"]):
+        if args.validation_sample and row["url"] in existing:
+            item = existing[row["url"]]
+            item["action"] = row["action"]
+            if "failed" in row["state"]:
+                item["priority"] = "P1"
+    if args.validation_sample:
+        report["inventory"].sort(key=lambda r: (r["priority"], r["url"]))
     if args.publication_hub_html:
         try:
             report["publication_discovery"] = analyze_publications(

@@ -1,5 +1,7 @@
 # SC-SEO-02 — SEO Intelligence Studio build map
 
+**Historical plan.** See [current implementation and ownership](docs/INDEX-RECOVERY.md) for the consolidated workflow. The milestones below describe the original proposal.
+
 **Updated:** 2026-11-20 · **Status:** design approved, implementation staged · **Production:** NO-GO
 
 ## Product decision
