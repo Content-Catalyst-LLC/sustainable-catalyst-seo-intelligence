@@ -1,10 +1,15 @@
 # Sustainable Catalyst — SEO Intelligence Studio
 
-**SC-SEO-02 v0.1.0** · Public source code; private operational evidence
+**SC-SEO-02** · Public source code; private operational evidence
 
 An evidence-first SEO application for Sustainable Catalyst's research, publishing, and knowledge infrastructure. It reconciles Google Search Console exports with optional independent HTTP checks, produces a read-only indexing dashboard, and prioritizes investigation without pretending to know Google's private ranking or quality systems.
 
-## Implemented in v0.1.0
+## Current implementation
+
+Start with the [ownership audit and indexing recovery runbook](docs/INDEX-RECOVERY.md).
+The [authenticated Studio](docs/SEO-STUDIO.md) supports append-only evidence, review recommendations and [Excel export](docs/studio-excel-export.md). Network collectors are separate from offline replay. Deployment and Google access require independent configuration.
+
+## Original offline workflow (v0.1.0)
 
 - Imports native Search Console Excel (.xlsx) exports for coverage, indexed pages, crawled-but-unindexed pages, and 403 errors.
 - Imports an optional ordinary HTTP audit TSV from the legacy SC-SEO-01-403 HTTP check (2026-11-20; files keep their original `SC-SEO-01-live-check.tsv` name).
@@ -14,14 +19,14 @@ An evidence-first SEO application for Sustainable Catalyst's research, publishin
 - Flags similar-slug pairs for human review rather than automatically redirecting them.
 - Has no required third-party dependencies, Google credentials, network access, or WordPress writes.
 
-This is an **offline prototype**; it is not deployed and does not perform a fresh Googlebot live inspection.
+This offline workflow does not perform a Googlebot live inspection.
 
 ## Run on Mac
 
 Requires Python 3.10 or newer. Store the actual Search Console exports in a local folder such as Downloads, not inside this public Git checkout.
 
 ~~~bash
-git clone --branch feature/sc-seo-02-initial-studio https://github.com/Content-Catalyst-LLC/sustainable-catalyst-seo-intelligence.git
+git clone --branch main https://github.com/Content-Catalyst-LLC/sustainable-catalyst-seo-intelligence.git
 cd sustainable-catalyst-seo-intelligence
 python3 seo_studio.py --input-dir ~/Downloads \
   --output-dir ~/Downloads/SC-SEO-02-private-report \
@@ -68,7 +73,7 @@ python3 -m py_compile seo_studio.py
 
 A folder named data/ in a public repository is NOT private. Our .gitignore prevents accidental commits but cannot remove secrets already committed. Never commit credentials, access tokens, private keys, personal information, or unapproved licensed data even to a private repository; use a secrets manager for credentials.
 
-## SC-SEO-02.1 — SiteOne adapter (draft PR #3)
+## SC-SEO-02.1 — SiteOne adapter
 
 Read-only, offline ingestion of a SiteOne JSON report into the versioned URL-observation evidence contract. It **does not run SiteOne, crawl a site, authenticate to Google, or modify WordPress**. For upstream release pin, observed JSON fields, source-time caveats, and acceptance gates, see [docs/SITEONE-ADAPTER.md](docs/SITEONE-ADAPTER.md).
 
@@ -86,11 +91,9 @@ With an independently approved real SiteOne report, set `--siteone-json` to the 
 
 **SiteOne v2.5.1 passed isolated loopback acceptance.** Hosted CI uses synthetic inputs and a projection captured from the verified crawler. See [SiteOne acceptance](docs/SITEONE-ACCEPTANCE.md).
 
-## Approved hybrid build map (2026-11-20)
+## Release boundary
 
-See [BUILD_MAP.md](BUILD_MAP.md). Next: **SC-SEO-02.1** imports version-pinned SiteOne crawl JSON, establishes a typed evidence/provenance contract, and evaluates CrawlSEO versus a small official GSC read-only adapter in isolated staging. SiteOne and CrawlSEO are **not yet installed or integrated**. Following milestones: **02.2** authenticated Workspace/Publication Studio, **02.3** publication quality, **02.4** recovery/monitoring, **02.5** optional competitive intelligence.
-
-**Current release gate: PROTOTYPE — production NO-GO.** No automated Google validation, content changes, redirects, bulk publishing, access-control changes, or account mutations are supported.
+The [original roadmap](BUILD_MAP.md) records design history. The repository now includes the SiteOne importer, bounded collector, read-only Google connector and Workspace staging kit. No production deployment or recurring collection is implied by source availability.
 
 ## Google references
 

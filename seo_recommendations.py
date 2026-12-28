@@ -6,6 +6,7 @@ per-batch authorization. Rules never upgrade a governance state, never propose i
 never invent relationships between pages.
 """
 from collections import defaultdict
+from seo_recovery import recovery_rows
 import hashlib
 
 VERSION = "1.0.0"
@@ -115,4 +116,8 @@ def derive(history):
     for url, oid in verified_unlisted:
         out.append(_rec("kb_sitemap_candidate", url, "Verified Knowledge Base article not in a sitemap: candidate "
                         "for inclusion after owner review.", {"wordpress_observation": oid}))
+    for row in recovery_rows(history):
+        out.append(_rec("indexing_review", row["url"], row["action"],
+                        {"observations": row["observations"].split(), "export": row["state"],
+                         "sitemap_entries": row["sitemap"], "inspection": row["inspection"]}))
     return out
